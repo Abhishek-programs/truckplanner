@@ -53,8 +53,8 @@ class TripViewSet(viewsets.ViewSet):
             pickup_location=data["pickup_location"],
             drop_off_location=data["drop_off_location"],
             cycle_used_hours=data["cycle_used_hours"],
-            distance_in_miles=_dec2(result.get("distance_miles", 0.0)),
-            duration_in_seconds=int(result.get("duration_seconds", 0)),
+            distance_in_miles=_dec2(result.get("distance_in_miles", 0.0)),
+            duration_in_seconds=int(result.get("duration_in_seconds", 0)),
             status="planned",
         )
 
