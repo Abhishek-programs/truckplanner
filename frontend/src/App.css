@@ -1,3 +1,6 @@
+/* Add this at the top of your src/index.css or src/App.css */
+@import url('https://unpkg.com/maplibre-gl@2.0.0/dist/maplibre-gl.css');
+
 #root {
   max-width: 1280px;
   margin: 0 auto;
