@@ -1,6 +1,7 @@
 import os, math, requests
 from datetime import datetime, timedelta
 from dateutil.tz import tzlocal
+from shapely.geometry import LineString
 
 HOS = {
     "MAX_DRIVE_DAY": 11,  # hours
@@ -99,11 +100,33 @@ def geoapify_directions(coords, mode: str = "truck"):
     return distance_in_miles, duration_in_seconds, geometry
 
 
-def plan_fuel_stops(total_miles: float):
-    if total_miles <= HOS["FUEL_EVERY_MILES"]:
-        return []
-    count = math.floor(total_miles / HOS["FUEL_EVERY_MILES"])
-    return [HOS["FUEL_EVERY_MILES"] * i for i in range(1, count + 1)]
+def plan_fuel_stops(route_geometry, total_miles):
+    """
+    Plan fuel stops along the route based on total miles and the route geometry.
+    Returns a list of fuel stop locations with lat/lon coordinates.
+    """
+    # Create a LineString object using the route geometry
+    line = LineString(route_geometry)
+
+    # Define fuel stop interval (miles) from the HOS rules
+    fuel_interval = HOS["FUEL_EVERY_MILES"]
+
+    # Generate fuel stops
+    fuel_stops = []
+    for mile in range(fuel_interval, int(total_miles), fuel_interval):
+        # Find the point on the line at the given mile distance
+        point = line.interpolate(mile / line.length, normalized=True)
+
+        # Make sure lat and lon are correctly extracted
+        fuel_stops.append(
+            {
+                "lat": point.y,  # lat is point.y
+                "lon": point.x,  # lon is point.x
+                "mile": mile,
+            }
+        )
+
+    return fuel_stops
 
 
 def format_hhmm(minutes: int):
@@ -327,9 +350,15 @@ def compute_trip(
 
     # --- Leg for pickup mile ---
     leg1_miles, _, _ = geoapify_directions([cur, pick_up], mode="drive")
+    leg1_miles = float(leg1_miles)
+
+    # Flatten MultiLineString to single list of coordinates
+    route_geometry = geometry["coordinates"]
+    if geometry["type"] == "MultiLineString":
+        route_geometry = [pt for segment in route_geometry for pt in segment]
 
     # --- Fuel stops ---
-    fuel_markers = plan_fuel_stops(total_miles)
+    fuel_markers = plan_fuel_stops(route_geometry, total_miles)
 
     # --- Logs ---
     daily_logs = generate_logs(total_miles, total_seconds, cycle_used_hours)
@@ -348,15 +377,15 @@ def compute_trip(
             "name": _label(pick_up),
             "lat": pick_up["lat"],
             "lon": pick_up["lon"],
-            "mile": float(leg1_miles),
+            "mile": leg1_miles,
         },
         *[
             {
                 "type": "fuel",
-                "name": f"Fuel stop at ~{int(m)} mi",
-                "lat": None,
-                "lon": None,
-                "mile": float(m),
+                "name": f"Fuel stop at ~{int(m['mile'])} mi",
+                "lat": m["lat"],  # Correctly extract lat
+                "lon": m["lon"],  # Correctly extract lon
+                "mile": m["mile"],
             }
             for m in fuel_markers
         ],

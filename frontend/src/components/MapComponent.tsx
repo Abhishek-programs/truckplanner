@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
-import { useQuery } from 'react-query';
+import 'maplibre-gl/dist/maplibre-gl.css';
 import api from '../services/api';
+import { useQuery } from 'react-query';
 
 interface Stop {
   lat: number;
@@ -27,162 +28,124 @@ interface MapComponentProps {
 
 const MapComponent: React.FC<MapComponentProps> = ({ tripId }) => {
   const [routeData, setRouteData] = useState<RouteData | null>(null);
-  const [mapInstance, setMapInstance] = useState<maplibregl.Map | null>(null);
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
 
-  const { data, isLoading, error } = useQuery<TripResponse>(
+  const { data } = useQuery<TripResponse>(
     ['tripDetails', tripId],
     () => api.get(`/trips/${tripId}`).then((res) => res.data),
-    {
-      enabled: tripId !== null
-    }
+    { enabled: tripId !== null }
   );
 
   useEffect(() => {
     if (data) {
-      setRouteData(data); // Set the route data when it's fetched
+      setRouteData(data);
     }
   }, [data]);
 
+  const myAPIKey = import.meta.env.VITE_GEOAPIFY_KEY;
+
   useEffect(() => {
-    if (routeData) {
-      // Initialize the MapLibre map with Geoapify style
-      const map = new maplibregl.Map({
-        container: 'map', // Container ID for the map
-        style: `https://maps.geoapify.com/v1/styles/osm-bright/style.json?apiKey=${
-          import.meta.env.VITE_GEOAPIFY_KEY
-        }`, // Geoapify Tile URL
-        center: [routeData.stops[0].lng, routeData.stops[0].lat], // Set view to the first stop's coordinates
-        zoom: 13 // Initial zoom level
-      });
+    if (!routeData || !mapContainerRef.current) return;
 
-      map.on('load', () => {
-        if (routeData.geometry) {
-          // Add GeoJSON route layer to the map
-          map.addSource('route', {
-            type: 'geojson',
-            data: routeData.geometry // Route geometry
-          });
+    const fromPoint = routeData.stops[0];
+    const toPoint = routeData.stops[routeData.stops.length - 1];
 
-          map.addLayer({
-            id: 'route',
-            type: 'line',
-            source: 'route',
-            paint: {
-              'line-color': '#0000FF',
-              'line-width': 4
-            }
-          });
-        }
+    const map = new maplibregl.Map({
+      container: mapContainerRef.current,
+      style: `https://maps.geoapify.com/v1/styles/klokantech-basic/style.json?apiKey=${myAPIKey}`,
+      center: [fromPoint.lng, fromPoint.lat],
+      zoom: 14
+    });
 
-        // Add markers for each stop (pickup, dropoff, etc.)
-        routeData.stops.forEach((stop) => {
-          new maplibregl.Marker()
-            .setLngLat([stop.lng, stop.lat])
-            .setPopup(
-              new maplibregl.Popup().setHTML(`${stop.type}: ${stop.name}`)
-            )
-            .addTo(map);
-        });
+    map.addControl(new maplibregl.NavigationControl());
+    mapRef.current = map;
 
-        // Add marker for the start location (current location)
-        const startLocation = routeData.stops[0]; // Assuming the first stop is the start location
-        new maplibregl.Marker({ color: 'green' }) // Use a different color for the start marker
-          .setLngLat([startLocation.lng, startLocation.lat])
-          .setPopup(
-            new maplibregl.Popup().setHTML(`Start: ${startLocation.name}`)
-          )
+    // Pickup marker
+    new maplibregl.Marker({ color: 'green' })
+      .setLngLat([fromPoint.lng, fromPoint.lat])
+      .setPopup(
+        new maplibregl.Popup().setText(fromPoint.name || 'Pickup Location')
+      )
+      .addTo(map);
+
+    // Drop-off marker
+    new maplibregl.Marker({ color: 'red' })
+      .setLngLat([toPoint.lng, toPoint.lat])
+      .setPopup(
+        new maplibregl.Popup().setText(toPoint.name || 'Drop-off Location')
+      )
+      .addTo(map);
+
+    // Fuel stop markers
+    routeData.stops.forEach((stop, index) => {
+      if (
+        stop.type === 'fuel' &&
+        index !== 0 &&
+        index !== routeData.stops.length - 1
+      ) {
+        new maplibregl.Marker({ color: 'orange' })
+          .setLngLat([stop.lng, stop.lat])
+          .setPopup(new maplibregl.Popup().setText(stop.name || 'Fuel Stop'))
           .addTo(map);
+      }
+    });
 
-        // Add marker for the end location (drop-off)
-        const endLocation = routeData.stops[routeData.stops.length - 1]; // Assuming the last stop is the drop-off location
-        new maplibregl.Marker({ color: 'red' }) // Use a different color for the end marker
-          .setLngLat([endLocation.lng, endLocation.lat])
-          .setPopup(new maplibregl.Popup().setHTML(`End: ${endLocation.name}`))
-          .addTo(map);
+    // Full route line: from → fuel(s) → drop-off
+    const coordinates = routeData.stops.map((s) => [s.lng, s.lat]);
+    const routeGeoJSON: GeoJSON.Feature<GeoJSON.LineString> = {
+      type: 'Feature',
+      geometry: { type: 'LineString', coordinates },
+      properties: {}
+    };
 
-        // Fit the map to include all markers
-        const bounds = new maplibregl.LngLatBounds();
-        routeData.stops.forEach((stop) => bounds.extend([stop.lng, stop.lat]));
-        map.fitBounds(bounds, { padding: 20 });
-
-        setMapInstance(map); // Store map instance
+    map.on('load', () => {
+      map.addSource('route', { type: 'geojson', data: routeGeoJSON });
+      map.addLayer({
+        id: 'route-layer',
+        type: 'line',
+        source: 'route',
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#6084eb', 'line-width': 6 }
       });
+    });
 
-      return () => {
-        if (mapInstance) {
-          mapInstance.remove(); // Clean up the map instance on component unmount
-        }
-      };
-    }
+    return () => {
+      map.remove();
+      mapRef.current = null;
+    };
   }, [routeData]);
 
-  // Function to zoom to a specific marker (pickup or drop-off)
-  const zoomToMarker = (lat: number, lng: number) => {
-    if (mapInstance) {
-      mapInstance.flyTo({
-        center: [lng, lat], // Set the zoom center to the marker location
-        zoom: 14, // Zoom in a little more to focus on the marker
-        speed: 1.5,
-        curve: 1,
-        easing(t) {
-          return t;
-        }
-      });
-    }
+  const zoomToPickup = () => {
+    if (!routeData || !mapRef.current) return;
+    const pickup = routeData.stops[0];
+    mapRef.current.flyTo({
+      center: [pickup.lng, pickup.lat],
+      zoom: 16,
+      essential: true
+    });
   };
 
-  // Fix marker misplacement when zooming in and out
-  useEffect(() => {
-    if (mapInstance && routeData) {
-      // Zooming to the first stop
-      const startLocation = routeData.stops[0];
-      mapInstance.flyTo({
-        center: [startLocation.lng, startLocation.lat], // Start location as the center
-        zoom: 13, // Initial zoom level
-        speed: 1.5
-      });
-    }
-  }, [routeData, mapInstance]);
-
-  if (isLoading) return <div>Loading...</div>;
-  if (error) return <div>Error loading trip data</div>;
+  const zoomToDropoff = () => {
+    if (!routeData || !mapRef.current) return;
+    const dropoff = routeData.stops[routeData.stops.length - 1];
+    mapRef.current.flyTo({
+      center: [dropoff.lng, dropoff.lat],
+      zoom: 16,
+      essential: true
+    });
+  };
 
   return (
-    <>
-      <div style={{ position: 'relative', width: '100%', height: '500px' }}>
-        <div
-          id='map'
-          style={{
-            position: 'absolute',
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0
-          }}
-        />
+    <div style={{ position: 'relative' }}>
+      <div ref={mapContainerRef} style={{ height: '500px', width: '100%' }} />
+      <div style={{ position: 'absolute', top: 10, left: 10, zIndex: 1 }}>
+        <button onClick={zoomToPickup} style={{ marginRight: '8px' }}>
+          Zoom to Pickup
+        </button>
+        <button onClick={zoomToDropoff}>Zoom to Drop-off</button>
       </div>
-      {routeData && (
-        <div style={{ marginTop: '20px' }}>
-          <button
-            onClick={() =>
-              zoomToMarker(routeData.stops[0].lat, routeData.stops[0].lng)
-            }
-          >
-            Zoom to Pickup
-          </button>
-          <button
-            onClick={() =>
-              zoomToMarker(
-                routeData.stops[routeData.stops.length - 1].lat,
-                routeData.stops[routeData.stops.length - 1].lng
-              )
-            }
-          >
-            Zoom to Drop-off
-          </button>
-        </div>
-      )}
-    </>
+    </div>
   );
 };
 
